@@ -99,31 +99,28 @@
       #text "\n    "
     #text " "
     #comment "?lit$#$"
-    <label class="cell calendar popup">
-      #text "\n      "
+    <div class="cell calendar several" role="group" aria-label="Calendar">
+      #text "\n        "
       #comment "?lit$#$"
-      <span class="dot" style="background:var(--primary-color, #03a9f4)">
-      #text "\n      "
-      <select aria-label="Calendar">
-        @value "calendar.anna"
-        #text "\n        "
-        #comment "?lit$#$"
-        #comment ""
-        <option value="calendar.anna" selected="">
-          #text "\n              "
+      #comment ""
+      <button type="button" class="chip on" aria-pressed="true">
+        #text "\n            "
+        <span class="dot" style="color:var(--primary-color, #03a9f4)">
+        <span>
           #comment "?lit$#$"
           #text "Anna"
-          #text "\n            "
-        #comment ""
-        #comment ""
-        <option value="calendar.ben">
-          #text "\n              "
+        #text "\n          "
+      #comment ""
+      #comment ""
+      <button type="button" class="chip " aria-pressed="false">
+        #text "\n            "
+        <span class="dot" style="color:var(--primary-color, #03a9f4)">
+        <span>
           #comment "?lit$#$"
           #text "Ben"
-          #text "\n            "
-        #comment ""
-        #text "\n      "
-      #text "\n    "
+        #text "\n          "
+      #comment ""
+      #text "\n      "
     #text " "
     #comment "?lit$#$"
     <div class="cell notes dim">

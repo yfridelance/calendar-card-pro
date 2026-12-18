@@ -102,6 +102,9 @@ type StringKey = keyof typeof T;
  */
 const UNKNOWN_ERROR = 'Unknown error';
 
+/** What the popover says of calendars never asked because the connection dropped before them. */
+const CONNECTION_LOST = 'Connection lost';
+
 const FREQUENCIES = ['none', 'daily', 'weekly', 'monthly', 'yearly'] as const;
 const WEEKDAYS: RRule.Weekday[] = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
 
@@ -519,31 +522,20 @@ export class EventPopover extends Shell.PopoverShell {
       await this._move(hass, params, draft, original, range, openId, focused);
       return;
     }
+    if (params.mode === 'new') {
+      await this._add(hass, params, draft, openId, focused);
+      return;
+    }
     try {
-      if (params.mode === 'new') {
-        await Writes.createEvent(hass, draft.calendarId, Model.eventWrite(draft, undefined));
-      } else {
-        const entry = params.entry;
-        if (!entry?.uid) throw new Error('The event has no identifier to save it by');
-        await Writes.updateEvent(
-          hass,
-          { entityId: params.calendarId, uid: entry.uid, recurrenceId: entry.recurrence_id, range },
-          Model.eventWrite(draft, original, entry.recurrence_id ? range : undefined),
-        );
-      }
+      const entry = params.entry;
+      if (!entry?.uid) throw new Error('The event has no identifier to save it by');
+      await Writes.updateEvent(
+        hass,
+        { entityId: params.calendarId, uid: entry.uid, recurrenceId: entry.recurrence_id, range },
+        Model.eventWrite(draft, original, entry.recurrence_id ? range : undefined),
+      );
     } catch (error) {
       Logger.warn('Event popover: saving failed', error);
-      if (params.mode === 'new' && connectionLost(error)) {
-        params.unconfirmed?.(draft.calendarId);
-        if (openId !== this._openId) return;
-        this._phase = 'unconfirmed';
-        this._error = 'Not confirmed yet';
-        await this.updateComplete;
-        if (openId === this._openId && !this._closing) {
-          this.renderRoot.querySelector<HTMLButtonElement>('.foot button')?.focus();
-        }
-        return;
-      }
       if (openId !== this._openId) return;
       this._phase = 'edit';
       this._error = Writes.writeErrorMessage(error) ?? UNKNOWN_ERROR;
@@ -552,6 +544,84 @@ export class EventPopover extends Shell.PopoverShell {
     }
     params.updated(draft.calendarId);
     if (openId === this._openId) this._finish();
+  }
+
+  /**
+   * Adds the new event to every calendar chosen, one after the other, each getting a copy of its
+   * own, and closes once all have it.
+   *
+   * A calendar that refuses the event does not stop the others. The popover then stays open on
+   * the calendars still without it, names them with Home Assistant's reason, and Add tries those
+   * alone, so the calendars that have the event never get it twice.
+   *
+   * A connection lost part way stops the adding there: that calendar might have the event, and is
+   * refreshed (`unconfirmed`), and the ones after it were never asked. With none after it the
+   * popover says the Add is not confirmed yet, as it does for one calendar.
+   *
+   * @param hass - Home Assistant
+   * @param params - What the popover opened with
+   * @param draft - The draft, naming the calendars to add to
+   * @param openId - The open this save belongs to
+   * @param focused - What had the focus as the save began (`_refocusAfterFailure`)
+   */
+  private async _add(
+    hass: Types.Hass,
+    params: Model.PopoverParams,
+    draft: Model.Draft,
+    openId: number,
+    focused: HTMLElement | null,
+  ): Promise<void> {
+    const ids = Model.draftCalendarIds(draft);
+    const event = Model.eventWrite(draft, undefined);
+    const added: string[] = [];
+    const left: string[] = [];
+    let unconfirmed: string | undefined;
+    let reason: unknown;
+    for (const [index, id] of ids.entries()) {
+      try {
+        await Writes.createEvent(hass, id, event);
+        added.push(id);
+      } catch (error) {
+        Logger.warn('Event popover: saving failed', error);
+        if (connectionLost(error)) {
+          unconfirmed = id;
+          left.push(...ids.slice(index + 1));
+          reason ??= left.length ? error : undefined;
+          break;
+        }
+        left.push(id);
+        reason ??= error;
+      }
+    }
+
+    if (added.length) params.updated(...added);
+    if (unconfirmed) params.unconfirmed?.(unconfirmed);
+    if (openId !== this._openId) return;
+
+    if (left.length) {
+      const [calendarId, ...alsoIn] = left;
+      this._draft = { ...draft, calendarId, alsoIn };
+      this._phase = 'edit';
+      // A lost connection rejects with a code and no words of its own.
+      const why =
+        Writes.writeErrorMessage(reason) ?? (unconfirmed ? CONNECTION_LOST : UNKNOWN_ERROR);
+      // Named only where some calendar was not refused, or the names would say nothing new.
+      const names = left.map((id) => this._calendar(id)?.name ?? id).join(', ');
+      this._error = left.length < ids.length ? `${names}: ${why}` : why;
+      params.changed?.(this._draft);
+      this._refocusAfterFailure(focused, openId);
+      return;
+    }
+    if (unconfirmed) {
+      this._phase = 'unconfirmed';
+      this._error = 'Not confirmed yet';
+      await this.updateComplete;
+      if (openId === this._openId && !this._closing) {
+        this.renderRoot.querySelector<HTMLButtonElement>('.foot button')?.focus();
+      }
+      return;
+    }
+    this._finish();
   }
 
   /**
@@ -1856,6 +1926,25 @@ export class EventPopover extends Shell.PopoverShell {
         <span>${current?.name ?? draft.calendarId}</span>
       </div>`;
     }
+    // A new event can go to several calendars at once, so each is a button to press in or out;
+    // an event already saved is in one, and the picker moves it.
+    if (params.mode === 'new') {
+      const chosen = Model.draftCalendarIds(draft);
+      const offered = params.calendars.map((calendar) => calendar.id);
+      return html`<div class="cell calendar several" role="group" aria-label=${this._t('calendar')}>
+        ${params.calendars.map((calendar) => {
+          const on = chosen.includes(calendar.id);
+          return html`<button
+            type="button"
+            class="chip ${on ? 'on' : ''}"
+            aria-pressed=${on ? 'true' : 'false'}
+            @click=${() => this._update(Model.toggleCalendar(this._draft ?? draft, calendar.id, offered))}
+          >
+            <span class="dot" style="color:${calendar.color}"></span><span>${calendar.name}</span>
+          </button>`;
+        })}
+      </div>`;
+    }
     return html`<label class="cell calendar popup">
       ${dot(current?.color ?? 'var(--primary-color)')}
       <select
@@ -2312,6 +2401,48 @@ export class EventPopover extends Shell.PopoverShell {
       height: 12px;
       border-radius: 50%;
     }
+    /* A new event's calendars, each a button pressed in or out. One left out keeps its name
+       readable and only hollows its dot, so what is chosen reads without relying on a fill. */
+    .calendar.several {
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      height: 28px;
+      padding: 0 10px 0 8px;
+      border: 0;
+      border-radius: 14px;
+      background: transparent;
+      box-shadow: inset 0 0 0 1px var(--button);
+      color: var(--text);
+      font: inherit;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .chip > span:last-child {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .chip.on {
+      background: var(--button);
+      box-shadow: none;
+    }
+    /* The chip's dot takes its color as the text color, so left out it can be drawn as a ring. */
+    .chip .dot {
+      background: currentColor;
+    }
+    .chip:not(.on) .dot {
+      background: transparent;
+      box-shadow: inset 0 0 0 2px currentColor;
+    }
+    .chip:not(.on) > span:last-child {
+      opacity: 0.7;
+    }
     .notes {
       min-height: 2.6em;
       resize: vertical;
@@ -2451,6 +2582,7 @@ export class EventPopover extends Shell.PopoverShell {
        text, so the text keeps its contrast; a destructive one in its own red. */
     @media (hover: hover) {
       .btn:hover,
+      .chip:hover,
       .day:hover,
       .pin:hover {
         background-image: linear-gradient(var(--hover-wash), var(--hover-wash));
@@ -2464,6 +2596,7 @@ export class EventPopover extends Shell.PopoverShell {
       }
     }
     .btn:active,
+    .chip:active,
     .day:active,
     .pin:active {
       background-image: linear-gradient(var(--press-wash), var(--press-wash));

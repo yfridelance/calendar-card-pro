@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type Draft,
   type PopoverParams,
+  draftCalendarIds,
   draftFromParams,
   draftProblem,
   eventWrite,
@@ -10,6 +11,7 @@ import {
   rebaseRepeat,
   seriesMovable,
   spanText,
+  toggleCalendar,
   writtenRule,
 } from '../src/interaction/popover-model';
 import type * as RRule from '../src/interaction/rrule';
@@ -121,6 +123,44 @@ describe('isDirty', () => {
     ['the repeat', (d) => ({ ...d, repeat: { kind: 'none' } })],
   ])('finds a change to %s', (_name, change) => {
     expect(isDirty(change(opened(WEEKLY)), original)).toBe(true);
+  });
+});
+
+describe('a new event in several calendars', () => {
+  const offered = ['calendar.ben', 'calendar.anna', 'calendar.cleo'];
+  const draft = opened(SWIM);
+
+  it('writes to its own calendar alone until more are chosen', () => {
+    expect(draftCalendarIds(draft)).toEqual(['calendar.ben']);
+  });
+
+  it('adds a calendar pressed, in the order they are offered', () => {
+    const one = { ...draft, ...toggleCalendar(draft, 'calendar.cleo', offered) };
+    const two = { ...one, ...toggleCalendar(one, 'calendar.anna', offered) };
+    expect(draftCalendarIds(two)).toEqual(offered);
+    expect(two.calendarId).toBe('calendar.ben');
+  });
+
+  it('takes out a calendar pressed again, the next one chosen becoming its own', () => {
+    const both = { ...draft, ...toggleCalendar(draft, 'calendar.anna', offered) };
+    const left = { ...both, ...toggleCalendar(both, 'calendar.ben', offered) };
+    expect(left.calendarId).toBe('calendar.anna');
+    expect(left.alsoIn).toEqual([]);
+  });
+
+  it('keeps the last calendar chosen', () => {
+    expect(toggleCalendar(draft, 'calendar.ben', offered)).toEqual({
+      calendarId: 'calendar.ben',
+      alsoIn: [],
+    });
+  });
+
+  it('is dirty once a second calendar is chosen, and clean again without it', () => {
+    const both = { ...draft, ...toggleCalendar(draft, 'calendar.anna', offered) };
+    expect(isDirty(both, draft)).toBe(true);
+    expect(isDirty({ ...both, ...toggleCalendar(both, 'calendar.anna', offered) }, draft)).toBe(
+      false,
+    );
   });
 });
 

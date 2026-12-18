@@ -224,7 +224,9 @@ event, by the card (`_writeMove`). Every write then goes through
   (`calendarSupports`) and writes timed events as UTC instants, because Home Assistant requires
   start and end in one zone, which two offsets around a clock change are not.
 - **`popover-model.ts`** builds, checks (`draftProblem`) and writes (`eventWrite`) the draft. A
-  repeat rule left alone is written back exactly as stored.
+  repeat rule left alone is written back exactly as stored. A new event's draft can name further
+  calendars (`alsoIn`, `toggleCalendar`); the popover adds a copy to each in turn (`_add`) and
+  stays open on the ones that refused it.
 - **`rrule.ts`** reads only the rules Home Assistant's own editor offers. Any other rule is kept
   verbatim, because rewording it would change the days it repeats on.
 - **`calendar-changes.ts`** announces a write on `window`, naming the calendar, with the write's

@@ -1204,30 +1204,191 @@ describe('a new event', () => {
     expect(closed).toHaveBeenCalledTimes(1);
   });
 
+  const CLEO = { id: 'calendar.cleo', name: 'Cleo', color: 'rgb(51, 153, 102)' };
+  const piano = {
+    summary: 'Piano',
+    dtstart: '2026-11-04T09:00:00Z',
+    dtend: '2026-11-04T10:00:00Z',
+    description: '',
+    location: '',
+  };
+  const chips = (root: ShadowRoot) =>
+    Array.from(root.querySelectorAll<HTMLButtonElement>('.calendar.several .chip'));
+  const chip = (root: ShadowRoot, name: string) =>
+    chips(root).find((b) => b.textContent?.trim() === name)!;
+  const pressed = (root: ShadowRoot) =>
+    chips(root)
+      .filter((b) => b.getAttribute('aria-pressed') === 'true')
+      .map((b) => b.textContent?.trim());
+
+  it('offers each calendar as a button, the preselected one pressed in', async () => {
+    const { root } = await open(fresh);
+    expect(root.querySelector('select')).toBeNull();
+    expect(root.querySelector('.calendar.several')?.getAttribute('role')).toBe('group');
+    expect(chips(root).map((b) => b.textContent?.trim())).toEqual(['Ben', 'Anna']);
+    expect(pressed(root)).toEqual(['Ben']);
+  });
+
   it('adds it on Save, to the calendar picked', async () => {
-    const { el, root, type, writes, updated } = await open(fresh);
-    const picker = root.querySelector<HTMLSelectElement>('select')!;
-    expect(Array.from(picker.options).map((o) => o.textContent?.trim())).toEqual(['Ben', 'Anna']);
-    picker.value = 'calendar.anna';
-    picker.dispatchEvent(new Event('change'));
+    const { el, root, type, press, writes, updated } = await open(fresh);
+    await press(chip(root, 'Anna'));
+    await press(chip(root, 'Ben'));
+    expect(pressed(root)).toEqual(['Anna']);
     await type('textarea.title', 'Piano');
 
     expect(save(el)).toBe(false);
     await vi.waitFor(() => expect(updated).toHaveBeenCalledWith('calendar.anna'));
     expect(writes()).toEqual([
+      { type: 'calendar/event/create', entity_id: 'calendar.anna', event: piano },
+    ]);
+    expect(updated).toHaveBeenCalledTimes(1);
+  });
+
+  it('adds it to every calendar chosen, a copy each, and refreshes them all (issue #1432)', async () => {
+    const { el, root, type, press, writes, updated, closed } = await open({
+      ...fresh,
+      calendarId: ANNA.id,
+      calendars: [BEN, ANNA, CLEO],
+    });
+    expect(pressed(root)).toEqual(['Anna']);
+    await press(chip(root, 'Cleo'));
+    await press(chip(root, 'Ben'));
+    expect(pressed(root)).toEqual(['Ben', 'Anna', 'Cleo']);
+    await type('textarea.title', 'Piano');
+
+    expect(save(el)).toBe(false);
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+    expect(writes()).toEqual([
+      { type: 'calendar/event/create', entity_id: 'calendar.ben', event: piano },
+      { type: 'calendar/event/create', entity_id: 'calendar.anna', event: piano },
+      { type: 'calendar/event/create', entity_id: 'calendar.cleo', event: piano },
+    ]);
+    expect(updated).toHaveBeenCalledTimes(1);
+    expect(updated).toHaveBeenCalledWith('calendar.ben', 'calendar.anna', 'calendar.cleo');
+  });
+
+  it('keeps the last calendar chosen, since an event needs one', async () => {
+    const { root, press } = await open(fresh);
+    await press(chip(root, 'Ben'));
+    expect(pressed(root)).toEqual(['Ben']);
+  });
+
+  it('closes untouched when only calendars were chosen back to where it opened', async () => {
+    const { el, root, press, writes, closed } = await open(fresh);
+    await press(chip(root, 'Anna'));
+    await press(chip(root, 'Anna'));
+    expect(save(el)).toBe(true);
+    expect(writes()).toEqual([]);
+    expect(closed).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks for a title before adding to several calendars, keeping them chosen', async () => {
+    const { el, root, press, writes } = await open(fresh);
+    await press(chip(root, 'Anna'));
+    expect(save(el)).toBe(false);
+    await el.updateComplete;
+    expect(root.querySelector('[role="alert"]')?.textContent).toBe(
+      'Not all required fields are filled in',
+    );
+    expect(pressed(root)).toEqual(['Ben', 'Anna']);
+    expect(writes()).toEqual([]);
+  });
+
+  it('stays open on the calendar that refused it, and Add then tries that one alone', async () => {
+    let refuse = true;
+    const { el, root, type, press, writes, updated, closed } = await open(
+      { ...fresh, calendars: [BEN, ANNA, CLEO] },
       {
-        type: 'calendar/event/create',
-        entity_id: 'calendar.anna',
-        event: {
-          summary: 'Piano',
-          dtstart: '2026-11-04T09:00:00Z',
-          dtend: '2026-11-04T10:00:00Z',
-          description: '',
-          location: '',
+        write: async (message) => {
+          if (message.entity_id === 'calendar.anna' && refuse) {
+            throw { code: 'failed', message: 'Quota exceeded' };
+          }
         },
       },
+    );
+    await press(chip(root, 'Anna'));
+    await press(chip(root, 'Cleo'));
+    await type('textarea.title', 'Piano');
+
+    expect(save(el)).toBe(false);
+    await vi.waitFor(() =>
+      expect(root.querySelector('[role="alert"]')?.textContent).toBe('Anna: Quota exceeded'),
+    );
+    expect(updated).toHaveBeenCalledWith('calendar.ben', 'calendar.cleo');
+    expect(closed).not.toHaveBeenCalled();
+    expect(pressed(root)).toEqual(['Anna']);
+
+    refuse = false;
+    expect(save(el)).toBe(false);
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+    expect(writes().map((message) => message.entity_id)).toEqual([
+      'calendar.ben',
+      'calendar.anna',
+      'calendar.cleo',
+      'calendar.anna',
     ]);
-    expect(updated).toHaveBeenCalledWith('calendar.anna');
+    expect(updated).toHaveBeenLastCalledWith('calendar.anna');
+  });
+
+  it('says only why when every calendar chosen refused it', async () => {
+    const { el, root, type, press, updated } = await open(fresh, {
+      write: async () => {
+        throw { code: 'failed', message: 'Quota exceeded' };
+      },
+    });
+    await press(chip(root, 'Anna'));
+    await type('textarea.title', 'Piano');
+    expect(save(el)).toBe(false);
+    await vi.waitFor(() =>
+      expect(root.querySelector('[role="alert"]')?.textContent).toBe('Quota exceeded'),
+    );
+    expect(pressed(root)).toEqual(['Ben', 'Anna']);
+    expect(updated).not.toHaveBeenCalled();
+  });
+
+  it('stops where the connection drops, and keeps the calendars never asked', async () => {
+    const unconfirmed = vi.fn((_calendarId: string) => undefined);
+    const { el, root, type, press, writes, updated, closed } = await open(
+      { ...fresh, calendars: [BEN, ANNA, CLEO], unconfirmed },
+      {
+        write: async (message) => {
+          if (message.entity_id === 'calendar.anna') throw { code: 3 };
+        },
+      },
+    );
+    await press(chip(root, 'Anna'));
+    await press(chip(root, 'Cleo'));
+    await type('textarea.title', 'Piano');
+
+    expect(save(el)).toBe(false);
+    await vi.waitFor(() =>
+      expect(root.querySelector('[role="alert"]')?.textContent).toBe('Cleo: Connection lost'),
+    );
+    expect(writes().map((message) => message.entity_id)).toEqual(['calendar.ben', 'calendar.anna']);
+    expect(updated).toHaveBeenCalledWith('calendar.ben');
+    expect(unconfirmed).toHaveBeenCalledWith('calendar.anna');
+    expect(pressed(root)).toEqual(['Cleo']);
+    expect(closed).not.toHaveBeenCalled();
+  });
+
+  it('says the Add is not confirmed yet when the connection drops on the last calendar', async () => {
+    const unconfirmed = vi.fn((_calendarId: string) => undefined);
+    const { el, root, type, press, updated } = await open(
+      { ...fresh, unconfirmed },
+      {
+        write: async (message) => {
+          if (message.entity_id === 'calendar.anna') throw { code: 3 };
+        },
+      },
+    );
+    await press(chip(root, 'Anna'));
+    await type('textarea.title', 'Piano');
+    expect(save(el)).toBe(false);
+    await vi.waitFor(() =>
+      expect(root.querySelector('[role="alert"]')?.textContent).toBe('Not confirmed yet'),
+    );
+    expect(updated).toHaveBeenCalledWith('calendar.ben');
+    expect(unconfirmed).toHaveBeenCalledWith('calendar.anna');
   });
 
   it('has nothing to delete, and throws it away on Cancel once anything was typed', async () => {
@@ -1686,9 +1847,7 @@ describe('a new event changed but not titled', () => {
       canDelete: false,
       calendars: [BEN, ANNA],
     });
-    const picker = root.querySelector<HTMLSelectElement>('select')!;
-    picker.value = 'calendar.anna';
-    picker.dispatchEvent(new Event('change'));
+    root.querySelectorAll<HTMLButtonElement>('.calendar.several .chip')[1].click();
     await el.updateComplete;
 
     expect(save(el)).toBe(false);
@@ -3317,7 +3476,7 @@ describe('keeping in sight on the screen', () => {
     expect(panelOf(root).style.maxHeight).toBe('');
   });
 
-  it('does not count a list or a date as typing, which open pickers of their own', async () => {
+  it('does not count a calendar button as typing, which brings up no keyboard', async () => {
     const width = window.innerWidth;
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
     onTestFinished(() => {
@@ -3331,14 +3490,14 @@ describe('keeping in sight on the screen', () => {
     await el.updateComplete;
     expect(dialog.style.bottom).toBe('300px');
 
-    // From the title to the calendar list, while the browser still reports the keyboard's room.
-    const list = root.querySelector<HTMLSelectElement>('.cell.calendar select')!;
-    list.focus();
+    // From the title to a calendar, while the browser still reports the keyboard's room.
+    const chip = root.querySelector<HTMLButtonElement>('.cell.calendar .chip')!;
+    chip.focus();
     try {
       await vi.waitFor(() => expect(dialog.style.bottom).toBe(''));
     } finally {
-      // happy-dom goes on pointing at a focused list once it is removed, and trips on it later.
-      list.blur();
+      // happy-dom goes on pointing at a focused control once it is removed, and trips on it later.
+      chip.blur();
     }
   });
 

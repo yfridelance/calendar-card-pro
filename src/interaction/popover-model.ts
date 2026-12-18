@@ -241,6 +241,12 @@ export type RepeatState = ReturnType<typeof RRule.parseRRule>;
 /** Everything the popover lets you change. */
 export interface Draft {
   calendarId: string;
+  /**
+   * The further calendars a new event is added to as well, each getting a copy of its own. Only a
+   * new event has any: Home Assistant links no event across calendars, so a saved one is each
+   * copy's own to change. The draft's color and the grid's New event block stay `calendarId`'s.
+   */
+  alsoIn?: string[];
   summary: string;
   location: string;
   description: string;
@@ -294,6 +300,42 @@ export function draftFromParams(params: PopoverParams, now: Date = new Date()): 
     repeat: RRule.parseRRule(entry.rrule),
     storedRule: entry.rrule || undefined,
   };
+}
+
+/**
+ * Every calendar a draft is written to: its own, then any a new event is added to as well.
+ *
+ * @param draft - The draft
+ * @returns The calendars, each once
+ */
+export function draftCalendarIds(draft: Draft): string[] {
+  return [draft.calendarId, ...(draft.alsoIn ?? []).filter((id) => id !== draft.calendarId)];
+}
+
+/**
+ * A new event's calendars after one of them was pressed: added if it was not chosen, taken out if
+ * it was. The last one chosen stays, since an event needs a calendar. The calendars keep the
+ * order the popover offers them in, and the first chosen is the draft's own.
+ *
+ * @param draft - The draft
+ * @param id - The calendar pressed
+ * @param offered - The calendars the popover offers, in its order
+ * @returns The draft's calendars, to merge into it
+ */
+export function toggleCalendar(
+  draft: Draft,
+  id: string,
+  offered: ReadonlyArray<string>,
+): Pick<Draft, 'calendarId' | 'alsoIn'> {
+  const chosen = draftCalendarIds(draft);
+  const next = chosen.includes(id) ? chosen.filter((other) => other !== id) : [...chosen, id];
+  if (!next.length) return { calendarId: draft.calendarId, alsoIn: draft.alsoIn ?? [] };
+  const rank = (calendar: string) => {
+    const at = offered.indexOf(calendar);
+    return at < 0 ? offered.length : at;
+  };
+  const [calendarId, ...alsoIn] = next.sort((a, b) => rank(a) - rank(b));
+  return { calendarId, alsoIn };
 }
 
 /**
@@ -368,6 +410,7 @@ export function rebaseRepeat(repeat: RepeatState, from: Date, to: Date): RepeatS
 export function isDirty(draft: Draft, original: Draft): boolean {
   return (
     draft.calendarId !== original.calendarId ||
+    (draft.alsoIn ?? []).join('\n') !== (original.alsoIn ?? []).join('\n') ||
     draft.summary !== original.summary ||
     draft.location !== original.location ||
     draft.description !== original.description ||
